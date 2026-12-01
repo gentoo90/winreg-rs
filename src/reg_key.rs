@@ -1089,14 +1089,16 @@ impl RegKey {
         &self,
         index: u32,
     ) -> Option<io::Result<(OsString, RegValue<'static>)>> {
-        let mut name_len = 2048;
-        #[allow(clippy::unnecessary_cast)]
-        let mut name = [0 as u16; 2048];
+        // Longest possible value name (32767 UTF-16 units) plus the terminating NUL.
+        const MAX_NAME_BUF_LEN: usize = 32_768;
 
-        let mut buf_len: u32 = 2048;
-        let mut buf_type: u32 = 0;
-        let mut buf: Vec<u8> = Vec::with_capacity(buf_len as usize);
+        let mut name: Vec<u16> = vec![0; 2048];
+        let mut buf: Vec<u8> = Vec::with_capacity(2048);
         loop {
+            // Reset to the real buffer sizes; a failed call leaves other values here.
+            let mut name_len = name.len() as u32;
+            let mut buf_len = u32::try_from(buf.capacity()).unwrap_or(u32::MAX);
+            let mut buf_type: u32 = 0;
             match unsafe {
                 Registry::RegEnumValueW(
                     self.hkey,
@@ -1110,9 +1112,11 @@ impl RegKey {
                 )
             } {
                 0 => {
-                    let name = OsString::from_wide(&name[..name_len as usize]);
+                    name.truncate(name_len as usize);
+                    let name = OsString::from_wide(&name);
+                    let data_len = (buf_len as usize).min(buf.capacity());
                     unsafe {
-                        buf.set_len(buf_len as usize);
+                        buf.set_len(data_len);
                     }
                     // minimal check before transmute to RegType
                     if buf_type > Registry::REG_QWORD {
@@ -1126,8 +1130,15 @@ impl RegKey {
                     return Some(Ok((name, value)));
                 }
                 Foundation::ERROR_MORE_DATA => {
-                    name_len += 1; //for NULL char
-                    buf.reserve(buf_len as usize);
+                    if buf_len as usize > buf.capacity() {
+                        // Data buffer too small; `buf_len` holds the required size.
+                        buf.reserve(buf_len as usize);
+                    } else if name.len() < MAX_NAME_BUF_LEN {
+                        // Name buffer too small; its needed length isn't reported, so double it.
+                        name.resize((name.len() * 2).min(MAX_NAME_BUF_LEN), 0);
+                    } else {
+                        return Some(werr!(Foundation::ERROR_MORE_DATA));
+                    }
                 }
                 Foundation::ERROR_NO_MORE_ITEMS => return None,
                 err => return Some(werr!(err)),

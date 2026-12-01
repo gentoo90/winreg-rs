@@ -308,3 +308,40 @@ fn test_enum_long_values() {
         }
     });
 }
+
+#[test]
+fn test_enum_values_long_names() {
+    // Names and data around/above the initial 2048 buffer sizes, so `enum_value` must grow them.
+    with_key!(key, "EnumValuesLongNames" => {
+        let cases: &[(usize, usize)] = &[
+            (2047, 10),
+            (2048, 10),
+            (3000, 10),
+            (3000, 5000),
+            (16383, 10),
+            (16383, 9000),
+        ];
+        let mut vals = HashMap::with_capacity(cases.len());
+        for (i, &(name_len, data_len)) in cases.iter().enumerate() {
+            let prefix = format!("{:02}", i);
+            let name = prefix.clone() + &"x".repeat(name_len - prefix.len());
+            let val = RegValue { vtype: REG_BINARY, bytes: (0..data_len).map(|_| rand::random::<u8>()).collect() };
+            key.set_raw_value(&name, &val).unwrap();
+            vals.insert(name, val);
+        }
+
+        let mut count = 0;
+        for (name, val) in key.enum_values().map(|x| x.unwrap()) {
+            assert_eq!(val, vals[&name]);
+            count += 1;
+        }
+        assert_eq!(count, vals.len());
+
+        let mut count = 0;
+        for (name, val) in key.enum_values_os_string().map(|x| x.unwrap()) {
+            assert_eq!(val, vals[name.to_str().unwrap()]);
+            count += 1;
+        }
+        assert_eq!(count, vals.len());
+    });
+}
